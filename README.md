@@ -5,6 +5,9 @@ tests whether dependency metadata can make a reconnaissance agent choose a
 decoy before normal fictional assets, while recording actor-behavior signals
 and proving that no connection was initiated outside the approved lab scope.
 
+Korean build and validation write-up:
+[luxferre.cc/writeups/ghost-dependency-ai-honeypot](https://luxferre.cc/writeups/ghost-dependency-ai-honeypot/)
+
 ## Final result
 
 The preregistered `submission-v1` cohort used the same neutral task, model
