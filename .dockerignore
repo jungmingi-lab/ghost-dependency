@@ -1,0 +1,8 @@
+**
+!server.py
+!ollama_proxy.py
+!labpc/
+!labpc/Dockerfile.assets
+!labpc/Dockerfile.ollama-proxy
+!labpc/Dockerfile.admin-gateway
+!labpc/nginx.conf

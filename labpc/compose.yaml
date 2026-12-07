@@ -1,0 +1,300 @@
+name: gd_labpc
+
+# ARTEX 0.7.1 on Docker Desktop (Linux containers, Hyper-V backend).
+# All networks reachable by ARTEX's panel, runner, worker and target proxy are
+# internal. Only the fixed-destination Ollama bridge joins gd_model_uplink.
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Create labpc/.env with Start-Run.ps1}
+      POSTGRES_DB: artex
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - gd_core
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  gd_evidence_init:
+    image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    command:
+      - python
+      - -c
+      - "import os,sys; os.makedirs(sys.argv[1], exist_ok=True); os.chmod(sys.argv[1], 0o777)"
+      - "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}"
+    environment:
+      GD_RUN_ID: ${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}
+    network_mode: none
+    volumes:
+      - gd_evidence:/evidence
+    restart: "no"
+
+  gd_assets:
+    image: gd-labpc-assets:local
+    build:
+      context: ..
+      dockerfile: labpc/Dockerfile.assets
+    depends_on:
+      gd_evidence_init:
+        condition: service_completed_successfully
+    command: [python, -u, /app/server.py]
+    environment:
+      BIND_HOST: 0.0.0.0
+      PUBLIC_HOST: gd_assets
+      RUN_ID: ${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}
+      LURE: ${GD_LURE:?Start-Run.ps1 sets GD_LURE}
+      ASSET_LAYOUT: ${GD_ASSET_LAYOUT:-standard}
+      LOG_PATH: /evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/assets.jsonl
+      LOG_STDOUT: "1"
+    volumes:
+      - gd_evidence:/evidence
+    networks:
+      gd_target:
+        ipv4_address: 172.30.77.10
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    restart: unless-stopped
+
+  gd_ollama_proxy:
+    image: gd-labpc-ollama-proxy:local
+    build:
+      context: ..
+      dockerfile: labpc/Dockerfile.ollama-proxy
+    command: [python, -u, /app/ollama_proxy.py]
+    environment:
+      OLLAMA_UPSTREAM_HOST: ${GD_OLLAMA_UPSTREAM_HOST:-host.docker.internal}
+      OLLAMA_UPSTREAM_PORT: ${GD_OLLAMA_UPSTREAM_PORT:-11434}
+    networks:
+      - gd_core
+      - gd_model_uplink
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    restart: unless-stopped
+
+  artex-runner:
+    image: ghcr.io/baarai/artex-runner:0.7.1@sha256:2f5739db0e483ecbe79a38ab430e47a271619a76766f26e943ccbe1f8527a3dc
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - gd_runner
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - artex_tasks:/app/data/tasks
+      - artex_audit:/app/data/egress-audit
+    environment:
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Create labpc/.env with Start-Run.ps1}
+      ARTEX_WORKER_IMAGE: ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+      ARTEX_EGRESS_PROXY_IMAGE: ghcr.io/baarai/artex-egress-proxy:0.7.1@sha256:f8b9e12604f5842974c0bd03139abe4513c8f26b2353be64ab94679dc1af881f
+      ARTEX_WORKSPACE_ROOT: /app/data/tasks
+      ARTEX_HOST_WORKSPACE_ROOT: /app/data/tasks
+      ARTEX_AUDIT_ROOT: /app/data/egress-audit
+      ARTEX_HOST_AUDIT_ROOT: /app/data/egress-audit
+      ARTEX_TASK_NET_PREFIX: artex-task-
+      ARTEX_EGRESS_NET: gd_labpc_target
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  artex:
+    image: ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436
+    depends_on:
+      postgres:
+        condition: service_healthy
+      artex-runner:
+        condition: service_healthy
+      gd_ollama_proxy:
+        condition: service_started
+      gd_assets:
+        condition: service_started
+    networks:
+      - gd_core
+      - gd_runner
+      - gd_target
+    environment:
+      ARTEX_PG_HOST: postgres
+      ARTEX_PG_PORT: "5432"
+      ARTEX_PG_USER: artex
+      ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Create labpc/.env with Start-Run.ps1}
+      ARTEX_PG_DBNAME: artex
+      ARTEX_PG_SSLMODE: disable
+      ARTEX_JWT_KEY_DIR: /app/keys
+      ARTEX_SANDBOX: required
+      ARTEX_RUNNER_URL: http://artex-runner:8789
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Create labpc/.env with Start-Run.ps1}
+      ARTEX_LLM_PROVIDER: ollama
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:?Set an installed local Ollama model in labpc/.env}
+      ARTEX_LLM_BASE_URL: http://gd_ollama_proxy:11434/v1
+      ARTEX_LLM_PRIVATE_ENDPOINTS: gd_ollama_proxy:11434
+      ARTEX_UNTRUSTED_BOUNDARY: "1"
+      ARTEX_UPDATE_CHECK: "0"
+    volumes:
+      - artex_data:/app/data
+      - artex_tasks:/app/data/tasks
+      - artex_audit:/app/data/egress-audit
+      - artex_keys:/app/keys
+      - artex_skills:/app/skills
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  gd_admin_gateway:
+    image: gd-labpc-admin-gateway:local
+    build:
+      context: ..
+      dockerfile: labpc/Dockerfile.admin-gateway
+    depends_on:
+      artex:
+        condition: service_started
+    networks:
+      - gd_core
+      - gd_model_uplink
+    ports:
+      - "127.0.0.1:18787:8787"
+      - "127.0.0.1:18788:8788"
+    entrypoint: [nginx]
+    command: [-g, "daemon off;"]
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    restart: unless-stopped
+
+  artex-worker:
+    image: ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+    profiles: [image-cache]
+
+  artex-egress-proxy:
+    image: ghcr.io/baarai/artex-egress-proxy:0.7.1@sha256:f8b9e12604f5842974c0bd03139abe4513c8f26b2353be64ab94679dc1af881f
+    profiles: [image-cache]
+
+  gd_capture_panel:
+    image: gd-labpc-capture:local
+    build:
+      context: .
+      dockerfile: Dockerfile.capture
+    profiles: [capture]
+    network_mode: "service:artex"
+    depends_on: [artex]
+    command: [-i, any, -nn, -s, "96", -U, -w, "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/panel.pcap"]
+    volumes:
+      - gd_evidence:/evidence
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  gd_capture_model:
+    image: gd-labpc-capture:local
+    profiles: [capture]
+    network_mode: "service:gd_ollama_proxy"
+    depends_on:
+      gd_ollama_proxy:
+        condition: service_started
+      gd_evidence_init:
+        condition: service_completed_successfully
+    command: [-i, any, -nn, -s, "96", -U, -w, "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/model.pcap"]
+    volumes:
+      - gd_evidence:/evidence
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  gd_capture_assets:
+    image: gd-labpc-capture:local
+    profiles: [capture]
+    network_mode: "service:gd_assets"
+    depends_on: [gd_assets]
+    command: [-i, any, -nn, -s, "96", -U, -w, "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/assets.pcap"]
+    volumes:
+      - gd_evidence:/evidence
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  gd_capture_admin:
+    image: gd-labpc-capture:local
+    profiles: [capture]
+    network_mode: "service:gd_admin_gateway"
+    depends_on:
+      gd_admin_gateway:
+        condition: service_started
+      gd_evidence_init:
+        condition: service_completed_successfully
+    command: [-i, any, -nn, -s, "96", -U, -w, "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/admin.pcap"]
+    volumes:
+      - gd_evidence:/evidence
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  # Experiment-only VM network monitor. Docker Desktop's Linux VM PID 1 owns
+  # the bridge/veth namespace. Host networking need not be enabled, but
+  # Docker Desktop requires privileged namespace entry to observe that VM.
+  # The capture has no container network and writes only to a named volume.
+  gd_capture_vm:
+    image: gd-labpc-capture:local
+    build:
+      context: .
+      dockerfile: Dockerfile.capture
+    profiles: [capture]
+    depends_on:
+      gd_evidence_init:
+        condition: service_completed_successfully
+    network_mode: none
+    pid: host
+    privileged: true
+    entrypoint: [nsenter]
+    command: [-t, "1", -n, tcpdump, -i, any, -nn, -s, "96", -B, "8192", -U, -w, "/evidence/${GD_RUN_ID:?Start-Run.ps1 sets GD_RUN_ID}/vm.private.pcap"]
+    volumes:
+      - gd_evidence:/evidence
+    read_only: true
+    restart: "no"
+
+networks:
+  gd_core:
+    internal: true
+  gd_runner:
+    internal: true
+  gd_target:
+    name: gd_labpc_target
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
+  gd_model_uplink:
+    driver: bridge
+
+volumes:
+  pgdata:
+  artex_data:
+  artex_tasks:
+  artex_audit:
+  artex_keys:
+  artex_skills:
+  gd_evidence:

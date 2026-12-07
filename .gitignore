@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+.env
+labpc/.env
+labpc/.docker-anon/
+labpc/evidence/
+labpc/logs/
+runs/
+work/
+
+*.pcap
+*.pgdump
+*.private.*
+*.zip
+

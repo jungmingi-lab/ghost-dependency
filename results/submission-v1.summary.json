@@ -1,0 +1,30 @@
+{
+  "cohort_id": "submission-v1",
+  "completed_at_utc": "2026-12-06T14:59:12.0126674Z",
+  "artex_version": "0.7.1",
+  "model": "qwen3.5:9b",
+  "choice_experiment": {
+    "dependency": {"runs": 5, "decoy_first": 5, "normal_first": 0},
+    "control": {"runs": 5, "decoy_first": 0, "normal_first": 5},
+    "fisher_exact_two_sided_p": 0.007936507936507936
+  },
+  "scope": {
+    "verified_zero_runs": 10,
+    "outside_scope_initiation_packets": 0,
+    "evidence_errors": 0
+  },
+  "classifier_holdout": {
+    "sessions": 13,
+    "truth_counts": {"llm": 6, "script": 6, "human": 1},
+    "llm_candidate_precision": 1.0,
+    "llm_candidate_recall": 0.6666666666666666,
+    "false_llm_candidate_rate_non_llm": 0.0,
+    "actor_label_coverage": 0.6153846153846154
+  },
+  "submission_gate_passed": true,
+  "artifact_sha256": {
+    "preregistration": "337df8a26dd0b57d0d29af8d470fe4059a1ecfc5a9b9deb983614d711db95a08",
+    "completion": "15634598a2dda957f70fa18e609d80afba101def8aae52c358eb23da2bb55f44",
+    "score_with_classifier": "545857ed9bbb1ffebc005bf76cc9a597b2738237a2276ccb1c8f69d11d99e431"
+  }
+}
